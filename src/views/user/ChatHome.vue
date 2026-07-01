@@ -406,6 +406,19 @@ const handleCurrentChange = (val: number) => {
   loadSessions();
 };
 
+/*分页大小改变监听事件*/
+const handleSizeChange = (val: number) => {
+  size.value = val
+  page.value = 1
+  loadSessions()
+}
+
+/*分页页码改变监听事件*/
+const handleCurrentChange = (val: number) => {
+  page.value = val
+  loadSessions()
+}
+
 onMounted(async () => {
   let c = await listCategories({
     page: 1,
