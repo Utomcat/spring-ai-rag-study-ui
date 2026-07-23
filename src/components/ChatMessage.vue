@@ -2,11 +2,11 @@
   <div class="row" :class="role === 'USER' ? 'user' : 'bot'">
     <template v-if="role === 'USER'">
       <div class="bubble">
-        <div class="body" v-html="html" @click="onBodyClick" />
+        <div class="body" v-html="html" />
         <div v-if="refs?.length" class="refs">
           <div class="r-title">引用片段</div>
           <div v-for="(r, i) in refs" :key="i" class="ref-item">
-            <b>{{ r.title || "文档" }}</b>
+            <b>{{ r.title || '文档' }}</b>
             <span class="sub">#{{ r.docId }}</span>
             <p>{{ r.snippet }}</p>
           </div>
@@ -26,21 +26,7 @@
         <el-icon class="sys-icon"><ChatDotRound /></el-icon>
       </div>
       <div class="bubble">
-        <template v-if="waiting">
-          <div class="thinking" aria-live="polite">
-            <span class="thinking-dots" aria-hidden="true"
-              ><span class="dot"></span><span class="dot"></span
-              ><span class="dot"></span></span
-            >
-            <span class="thinking-text">{{
-              status || "正在思考，请稍候"
-            }}</span>
-          </div>
-        </template>
-        <template v-else>
-          <div class="body" v-html="html" @click="onBodyClick" />
-          <span v-if="streaming" class="streaming-cursor">|</span>
-        </template>
+        <div class="body" v-html="html" />
         <div v-if="refs?.length" class="refs-bot">
           <button
             type="button"
@@ -49,25 +35,18 @@
             @click="toggleRefs"
           >
             <el-icon class="refs-trigger-doc"><Document /></el-icon>
-            <span class="refs-trigger-text">{{
-              refsOpen ? "收起引用" : "查看引用"
-            }}</span>
+            <span class="refs-trigger-text">{{ refsOpen ? '收起引用' : '查看引用' }}</span>
             <span class="refs-trigger-badge">{{ refsCount }}</span>
-            <el-icon
-              class="refs-trigger-chevron"
-              :class="{ 'is-open': refsOpen }"
-            >
+            <el-icon class="refs-trigger-chevron" :class="{ 'is-open': refsOpen }">
               <ArrowDown />
             </el-icon>
           </button>
           <transition name="refs-fold">
             <div v-show="refsOpen" class="refs-panel">
-              <div class="refs-panel-head">
-                以下为检索到的文档片段，供核对。
-              </div>
+              <div class="refs-panel-head">以下为检索到的文档片段，供核对。</div>
               <div v-for="(r, i) in refs" :key="i" class="ref-item">
                 <div class="ref-item-head">
-                  <b>{{ r.title || "文档" }}</b>
+                  <b>{{ r.title || '文档' }}</b>
                   <span class="sub">#{{ r.docId }}</span>
                 </div>
                 <p class="ref-snippet">{{ r.snippet }}</p>
@@ -75,123 +54,39 @@
             </div>
           </transition>
         </div>
-        <!-- 消息反馈：点赞/点踩 -->
-        <div v-if="!streaming && messageId" class="feedback-bar">
-          <span class="feedback-label">这个回答有帮助吗？</span>
-          <button
-            type="button"
-            class="feedback-btn"
-            :class="{ active: myFeedback?.rating === 3 }"
-            title="点赞"
-            @click="onFeedback(3)"
-          >
-            <el-icon><CircleCheck /></el-icon>
-          </button>
-          <button
-            type="button"
-            class="feedback-btn"
-            :class="{ active: myFeedback?.rating === 1 }"
-            title="点踩"
-            @click="onFeedback(1)"
-          >
-            <el-icon><CircleClose /></el-icon>
-          </button>
-          <button
-            v-if="myFeedback"
-            type="button"
-            class="feedback-btn feedback-cancel"
-            title="取消反馈"
-            @click="onCancelFeedback"
-          >
-            <el-icon><Close /></el-icon>
-          </button>
-        </div>
       </div>
     </template>
-    <!-- 消息内图片点击放大预览(v-html 无法绑定组件, 经事件委托获取 src 后交由 ElImageViewer) -->
-    <el-image-viewer
-      v-if="previewVisible"
-      :url-list="[previewSrc]"
-      @close="previewVisible = false"
-    />
   </div>
 </template>
 
 <script lang="ts" setup>
-import { marked } from "marked";
-import { computed, ref } from "vue";
-import { RefItem } from "../data/ref/RefItem";
-import { ArrowDown, ChatDotRound, Document, CircleCheck, CircleClose, Close } from "@element-plus/icons-vue";
-import { MessageFeedback } from "../api/messageFeedback";
+import { marked } from 'marked'
+import { computed, ref } from 'vue'
+import { RefItem } from '../data/ref/RefItem'
+import { ArrowDown, ChatDotRound, Document } from '@element-plus/icons-vue'
 
-marked.setOptions({ breaks: true });
+marked.setOptions({ breaks: true })
 
 const props = defineProps<{
-  role?: string;
-  content?: string;
-  refs: RefItem[];
-  /** 是否正在流式生成中 */
-  streaming?: boolean;
-  /** 等待首个 Token 时的状态文案（如"正在检索知识库…"） */
-  status?: string;
+  role?: string,
+  content?: string,
+  refs: RefItem[],
   /** 用户消息右侧头像 */
-  userAvatarSrc?: string;
-  userAvatarText?: string;
-  userAvatarStyle?: Record<string, any>;
-  /** 消息 ID（用于反馈） */
-  messageId?: number;
-  /** 当前用户对该消息的反馈 */
-  myFeedback?: MessageFeedback | null;
-}>();
+  userAvatarSrc?: string,
+  userAvatarText?: string,
+  userAvatarStyle?: Record<string, any>,
+}>()
 
-const emit = defineEmits<{
-  (e: 'feedback', messageId: number, rating: number): void;
-  (e: 'cancelFeedback', messageId: number): void;
-}>();
-
-const html = computed(() => marked.parse(props.content || ""));
-
-/** 是否处于等待首个 Token 阶段：流式已开始但尚无任何内容 */
-const waiting = computed(
-  () => !!props.streaming && !props.content?.trim(),
-);
+const html = computed(() => marked.parse(props.content || ''))
 
 /** 助手引用默认收起 */
-const refsOpen = ref(false);
+const refsOpen = ref(false)
 
 function toggleRefs() {
-  refsOpen.value = !refsOpen.value;
+  refsOpen.value = !refsOpen.value
 }
 
-const refsCount = computed(() => props.refs?.length ?? 0);
-
-/** 图片预览地址 */
-const previewSrc = ref<string>("");
-/** 图片预览是否打开 */
-const previewVisible = ref<boolean>(false);
-
-/** 消息正文点击事件委托 - 命中 img 时打开大图预览 */
-function onBodyClick(e: MouseEvent) {
-  const img = (e.target as HTMLElement).closest("img");
-  if (img?.src) {
-    previewSrc.value = img.src;
-    previewVisible.value = true;
-  }
-}
-
-/** 提交反馈 */
-function onFeedback(rating: number) {
-  if (props.messageId) {
-    emit('feedback', props.messageId, rating);
-  }
-}
-
-/** 取消反馈 */
-function onCancelFeedback() {
-  if (props.messageId) {
-    emit('cancelFeedback', props.messageId);
-  }
-}
+const refsCount = computed(() => props.refs?.length ?? 0)
 </script>
 
 <style scoped>
@@ -241,9 +136,7 @@ function onCancelFeedback() {
   text-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
 }
 .bubble {
-  /* 气泡限宽避免被大图/长内容无限撑开, 同时预留头像与间距空间 */
-  max-width: min(720px, calc(100% - 48px));
-  min-width: 0;
+  /*max-width: min(680px, calc(92% - 48px));*/
   border-radius: 18px;
   padding: 12px 16px;
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
@@ -261,31 +154,6 @@ function onCancelFeedback() {
 .body :deep(p),
 .body :deep(li) {
   margin: 0.4em 0;
-}
-.body {
-  /* 长文本/长链接在气泡内自动换行, 避免横向溢出 */
-  overflow-wrap: anywhere;
-}
-/* 消息内图片: 限制在气泡可视区域内等比缩放, 超大图不再撑出长滚动条, 点击可放大 */
-.body :deep(img) {
-  display: block;
-  max-width: 100%;
-  max-height: 320px;
-  border-radius: 10px;
-  margin: 6px 0;
-  cursor: zoom-in;
-}
-/* 代码块与表格超宽时气泡内横向滚动, 不挤压外层布局 */
-.body :deep(pre) {
-  overflow-x: auto;
-  padding: 10px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.05);
-}
-.body :deep(table) {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
 }
 .user .body :deep(a) {
   color: #e0e7ff;
@@ -383,11 +251,7 @@ function onCancelFeedback() {
   margin-top: 12px;
   padding: 12px 14px;
   border-radius: 14px;
-  background: linear-gradient(
-    165deg,
-    rgba(248, 250, 252, 0.95),
-    rgba(239, 246, 255, 0.65)
-  );
+  background: linear-gradient(165deg, rgba(248, 250, 252, 0.95), rgba(239, 246, 255, 0.65));
   border: 1px solid rgba(226, 232, 240, 0.95);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
@@ -433,121 +297,5 @@ function onCancelFeedback() {
 .refs-fold-leave-to {
   opacity: 0;
   transform: translateY(-6px);
-}
-.streaming-cursor {
-  display: inline-block;
-  font-weight: 700;
-  color: #6366f1;
-  animation: blink 1s step-end infinite;
-  margin-left: 1px;
-}
-
-/* —— 等待首个 Token 的“思考中”动效 —— */
-.thinking {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 24px;
-  font-size: 14px;
-  color: #64748b;
-}
-.thinking-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.thinking-dots .dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: linear-gradient(145deg, #6366f1, #7c3aed);
-  animation: thinking-bounce 1.2s ease-in-out infinite;
-}
-.thinking-dots .dot:nth-child(2) {
-  animation-delay: 0.15s;
-}
-.thinking-dots .dot:nth-child(3) {
-  animation-delay: 0.3s;
-}
-.thinking-text {
-  font-weight: 500;
-  animation: thinking-fade 1.6s ease-in-out infinite;
-}
-@keyframes thinking-bounce {
-  0%,
-  60%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.45;
-  }
-  30% {
-    transform: translateY(-5px);
-    opacity: 1;
-  }
-}
-@keyframes thinking-fade {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-@keyframes blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0;
-  }
-}
-
-/* —— 消息反馈栏 —— */
-.feedback-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed rgba(148, 163, 184, 0.4);
-  font-size: 13px;
-}
-.feedback-label {
-  color: #64748b;
-  margin-right: 4px;
-}
-.feedback-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  border: 1px solid #e2e8f0;
-  background: #fff;
-  color: #94a3b8;
-  cursor: pointer;
-  transition: all 0.18s ease;
-}
-.feedback-btn:hover {
-  border-color: #c7d2fe;
-  color: #6366f1;
-  background: #f1f5f9;
-}
-.feedback-btn.active {
-  border-color: #6366f1;
-  color: #6366f1;
-  background: #eef2ff;
-}
-.feedback-btn.feedback-cancel {
-  margin-left: 4px;
-  color: #94a3b8;
-}
-.feedback-btn.feedback-cancel:hover {
-  color: #ef4444;
-  border-color: #fecaca;
-  background: #fef2f2;
 }
 </style>
