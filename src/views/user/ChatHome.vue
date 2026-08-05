@@ -15,21 +15,6 @@
               >新对话</el-button
             >
           </div>
-          <!-- 总数 + 每页条数（与底部分页共享 page/size/total 状态） -->
-          <div class="side-meta">
-            <el-pagination
-              v-model:current-page="page"
-              v-model:page-size="size"
-              :page-sizes="[10, 100, 200, 300, 400]"
-              :size="componentSize"
-              :disabled="disabled"
-              :background="background"
-              layout="total, sizes"
-              :total="total"
-              @size-change="handleSizeChange"
-              @current-change="handleCurrentChange"
-            />
-          </div>
           <!-- 会话列表 -->
           <div class="sess-list">
             <div
@@ -50,7 +35,7 @@
               />
             </div>
           </div>
-          <!-- 分页插件：底部仅保留翻页 + 前往X页，保证单行显示 -->
+          <!-- 分页插件 -->
           <div class="side-pagination">
             <el-pagination
               v-model:current-page="page"
@@ -59,7 +44,7 @@
               :size="componentSize"
               :disabled="disabled"
               :background="background"
-              layout="prev, pager, next, jumper"
+              layout="total, sizes, prev, pager, next, jumper"
               :total="total"
               @size-change="handleSizeChange"
               @current-change="handleCurrentChange"
@@ -100,24 +85,36 @@
                 idx === messages.length - 1 &&
                 m.role === 'ASSISTANT'
               "
-              :status="statusText"
               :user-avatar-src="chatUserAvatarSrc"
               :user-avatar-text="chatUserAvatarText"
               :user-avatar-style="chatUserAvatarStyle"
-              :message-id="m.id"
-              :my-feedback="feedbacks[m.id]"
-              @feedback="handleFeedback"
-              @cancel-feedback="handleCancelFeedback"
             />
+            <div
+              v-if="sending && !streaming"
+              class="pending-row"
+              aria-live="polite"
+            >
+              <div class="pending-sys-icon">
+                <el-icon class="pending-sys-ic">
+                  <ChatDotRound />
+                </el-icon>
+              </div>
+              <div class="pending-bubble">
+                <span class="pending-label">系统正在检索中，请稍等</span>
+                <span class="pending-dots" aria-hidden="true"
+                  ><span>.</span><span>.</span><span>.</span></span
+                >
+              </div>
+            </div>
           </div>
           <div class="input-bar">
             <el-input
               v-model="input"
               type="textarea"
               :rows="3"
-              class="input-textarea"
               placeholder="输入问题，Enter 发送（Shift+Enter 换行）"
               @keydown.enter.exact.prevent="send"
+              style="width: 68vw"
             />
             <el-button
               v-if="!streaming"
@@ -139,11 +136,12 @@
 
 <script lang="ts" setup>
 import { useRoute } from "vue-router";
-import { useAuthFileUrl } from "../../utils/files";
+import { fileUrl } from "../../utils/files";
 import { ComponentSize } from "element-plus";
 import { useUserStore } from "../../stores/user";
 import { formatDateTime } from "../../utils/date";
 import { listCategories } from "../../api/category";
+import { ChatDotRound } from "@element-plus/icons-vue";
 import { Category } from "../../data/category/Category";
 import ChatMessage from "../../components/ChatMessage.vue";
 import { avatarFallbackBg } from "../../utils/avatarFallback";
@@ -156,13 +154,6 @@ import {
   listMessages,
   listSessions,
 } from "../../api/chat";
-import {
-  MessageFeedback,
-  submitFeedback,
-  fetchMyFeedback,
-  cancelFeedback,
-} from "../../api/messageFeedback";
-import { ElMessage } from "element-plus";
 
 const route = useRoute();
 const userStore = useUserStore();
@@ -198,18 +189,13 @@ const sending = ref<boolean>(false);
 let streamController: AbortController | null = null;
 /*是否正在流式生成中*/
 const streaming = ref<boolean>(false);
-/*等待首个 Token 时的状态文案（如“正在检索知识库…”）*/
-const statusText = ref<string>("");
 /*会话消息 HTML 元素*/
 const msgEl = ref<HTMLElement | null>(null);
-/*会话消息单页拉取条数(后端上限 100)*/
-const MESSAGE_PAGE_SIZE = 100;
 
-/*消息反馈缓存 - key 为 messageId, value 为当前用户对该消息的反馈*/
-const feedbacks = ref<Record<number, MessageFeedback | null>>({});
-
-/*聊天用户头像转换 - 头像文件需带鉴权下载(/files/** 不再匿名放行), 经 objectURL 缓存后绑定*/
-const chatUserAvatarSrc = useAuthFileUrl(() => userStore.user?.avatar);
+/*聊天用户头像转换*/
+const chatUserAvatarSrc = computed(() =>
+  userStore.user?.avatar ? fileUrl(userStore.user.avatar) : "",
+);
 /*用户聊天用户名*/
 const chatUserAvatarText = computed(() =>
   (userStore.user?.realName || userStore.user?.username || "?").slice(0, 1),
@@ -251,40 +237,15 @@ const loadSessions = async () => {
     size: Number(size.value),
     condition: {},
   });
-  sessions.value = res.data ?? [];
-  /* 同步后端返回的总记录数, 供分页组件展示“共 X 条”并据此计算总页数 */
-  total.value = Number(res.total) || 0;
-  /* 同步后端实际生效的页码/页大小, 保证前端分页状态与后端一致(如后端对越界页码做了修正) */
-  if (Number(res.page) > 0) page.value = Number(res.page);
-  if (Number(res.size) > 0) size.value = Number(res.size);
+  sessions.value = res.data;
 };
 
-/*会话选择 - 消息接口已改分页(破坏性变更), 后端按消息 ID 升序返回, 拉取最后一页即最新消息*/
+/*会话选择*/
 const selectSession = async (id: number) => {
   activeId.value = id;
-  let res = await listMessages(id, 1, MESSAGE_PAGE_SIZE);
-  const totalMessages = Number(res.total) || 0;
-  const lastPage = Math.max(1, Math.ceil(totalMessages / MESSAGE_PAGE_SIZE));
-  if (lastPage > 1) {
-    res = await listMessages(id, lastPage, MESSAGE_PAGE_SIZE);
-  }
-  messages.value = res.data ?? [];
-  // 加载消息反馈
-  await loadFeedbacks();
+  let res = await listMessages(id);
+  messages.value = res.data;
   await scrollMsgToBottom();
-};
-
-/*加载当前页消息的反馈状态*/
-const loadFeedbacks = async () => {
-  const assistantMessages = messages.value.filter(m => m.role === 'ASSISTANT' && m.id);
-  for (const msg of assistantMessages) {
-    try {
-      const res = await fetchMyFeedback(msg.id!);
-      feedbacks.value[msg.id!] = res.data;
-    } catch {
-      feedbacks.value[msg.id!] = null;
-    }
-  }
 };
 
 /*新建聊天*/
@@ -299,7 +260,6 @@ const send = async () => {
   if (!q || sending.value) return;
   sending.value = true;
   streaming.value = true;
-  statusText.value = "正在检索知识库，请稍候";
   const sid = activeId.value;
   messages.value = [
     ...messages.value,
@@ -335,11 +295,8 @@ const send = async () => {
   streamController = askStream(
     { question: q, sessionId: sid, categoryIds: ids.length ? ids : null },
     {
-      onStatus(type, message) {
-        // 展示后端推送的阶段状态，如 "正在检索知识库..."、"正在调用工具..."
-        const fallback =
-          type === "tool_calling" ? "正在调用工具…" : "正在思考…";
-        statusText.value = message || fallback;
+      onStatus(_type, _message) {
+        // 可用于展示 "正在检索知识库..." 等状态
       },
       onToken(content) {
         const last = messages.value[messages.value.length - 1];
@@ -354,7 +311,6 @@ const send = async () => {
         activeId.value = Number(sessionId);
         sending.value = false;
         streaming.value = false;
-        statusText.value = "";
         streamController = null;
         loadSessions();
         scrollMsgToBottom();
@@ -366,7 +322,6 @@ const send = async () => {
         }
         sending.value = false;
         streaming.value = false;
-        statusText.value = "";
         streamController = null;
         scrollMsgToBottom();
       },
@@ -382,7 +337,6 @@ const stopGeneration = () => {
   }
   sending.value = false;
   streaming.value = false;
-  statusText.value = "";
 };
 
 /*删除会话*/
@@ -405,19 +359,6 @@ const handleCurrentChange = (val: number) => {
   page.value = val;
   loadSessions();
 };
-
-/*分页大小改变监听事件*/
-const handleSizeChange = (val: number) => {
-  size.value = val
-  page.value = 1
-  loadSessions()
-}
-
-/*分页页码改变监听事件*/
-const handleCurrentChange = (val: number) => {
-  page.value = val
-  loadSessions()
-}
 
 onMounted(async () => {
   let c = await listCategories({
@@ -448,64 +389,28 @@ watch(
 watch(sending, (v) => {
   if (v) scrollMsgToBottom();
 });
-
-/*提交反馈*/
-const handleFeedback = async (messageId: number, rating: number) => {
-  try {
-    await submitFeedback({ messageId, rating });
-    const res = await fetchMyFeedback(messageId);
-    feedbacks.value[messageId] = res.data;
-    ElMessage.success(rating === 3 ? '感谢点赞' : '感谢反馈');
-  } catch (e) {
-    ElMessage.error('反馈提交失败');
-  }
-};
-
-/*取消反馈*/
-const handleCancelFeedback = async (messageId: number) => {
-  try {
-    await cancelFeedback(messageId);
-    feedbacks.value[messageId] = null;
-    ElMessage.success('反馈已取消');
-  } catch (e) {
-    ElMessage.error('取消反馈失败');
-  }
-};
 </script>
 
 <style scoped>
 .chat-wrap {
   width: 100%;
   height: 100%;
-  min-height: 0;
 }
 
 .card {
   border-radius: 20px;
   border: none;
   overflow: hidden;
-  /* 宽度随容器伸缩但限制最大值, 避免超宽屏下卡片被过度拉伸 */
-  width: min(1560px, 100%);
-  /* 高度跟随容器剩余高度(外层为确定高度的 flex 布局), 适配任意分辨率 */
-  height: 100%;
-  min-height: 480px;
-  margin: 0 auto;
-}
-
-/* 卡片内部去除默认内边距, 让布局撑满 */
-.card :deep(.el-card__body) {
-  padding: 0;
-  height: 100%;
+  width: 96vw;
+  height: 86vh;
+  margin: 20px auto;
 }
 
 .layout {
   display: grid;
-  /* 侧栏固定像素宽度, 主区弹性占满剩余空间, 不再依赖 vw */
-  grid-template-columns: clamp(220px, 20%, 320px) minmax(0, 1fr);
-  /* 行高明确为 100%, 防止子元素被默认 stretch 拉伸超出容器导致底部被裁剪 */
-  grid-template-rows: 100%;
-  width: 100%;
-  height: 100%;
+  grid-template-columns: 320px 1fr;
+  width: 17vw;
+  height: 83vh;
 }
 
 .side {
@@ -514,32 +419,13 @@ const handleCancelFeedback = async (messageId: number) => {
   padding: 12px 10px;
   display: flex;
   flex-direction: column;
-  height: 100%;
-  min-height: 0;
+  width: 16vw;
+  height: 80vh;
   overflow: hidden;
-  box-sizing: border-box;
 }
 
 .side-head {
   margin-bottom: 10px;
-}
-
-/* 侧栏头部下方: 总数 + 每页条数, 单行居中 */
-.side-meta {
-  display: flex;
-  flex-shrink: 0;
-  flex-wrap: nowrap;
-  justify-content: center;
-  align-items: center;
-  margin-bottom: 8px;
-}
-.side-meta :deep(.el-pagination) {
-  flex-wrap: nowrap;
-  white-space: nowrap;
-  font-size: 12px;
-}
-.side-meta :deep(.el-pagination .el-select) {
-  width: 78px;
 }
 
 .sess-list {
@@ -554,26 +440,10 @@ const handleCancelFeedback = async (messageId: number) => {
   flex-shrink: 0;
   padding: 4px 0;
   flex-direction: row;
-  /* 底部仅保留翻页+跳转 4 组控件, 宽度充足, 强制单行并居中 */
   flex-wrap: nowrap;
+  align-content: center;
   justify-content: center;
   align-items: center;
-}
-
-/* 分页内部控件强制单行, 压缩尺寸以适配窄侧栏 */
-.side-pagination :deep(.el-pagination) {
-  flex-wrap: nowrap;
-  white-space: nowrap;
-  justify-content: center;
-  align-items: center;
-  font-size: 12px;
-}
-
-/* 收紧各控件间距, 进一步节省横向空间 */
-.side-pagination :deep(.el-pagination .el-pager li),
-.side-pagination :deep(.el-pagination button) {
-  min-width: 22px;
-  padding: 0 4px;
 }
 
 .sess {
@@ -613,12 +483,10 @@ const handleCancelFeedback = async (messageId: number) => {
   display: flex;
   flex-direction: column;
   background: #f8fafc;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
+  width: 77vw;
+  height: 80vh;
+  margin-left: 6vw;
   overflow: hidden;
-  box-sizing: border-box;
 }
 
 .filters {
@@ -630,33 +498,7 @@ const handleCancelFeedback = async (messageId: number) => {
 .message {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 18px 24px;
-  /* Firefox 细滚动条 */
-  scrollbar-width: thin;
-  scrollbar-color: #cbd5e1 transparent;
-}
-
-/* Webkit 细滚动条: 默认半透明, 悬停加深, 替代原生粗滚动条 */
-.message::-webkit-scrollbar {
-  width: 6px;
-}
-.message::-webkit-scrollbar-track {
-  background: transparent;
-}
-.message::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 3px;
-  transition: background 0.2s ease;
-}
-.message::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
-}
-
-/* 消息内容限制最大宽度并居中, 超宽屏下阅读体验不变形 */
-.message > * {
-  max-width: min(920px, 100%);
-  margin-left: auto;
-  margin-right: auto;
+  padding: 16px 18px 100px;
 }
 
 .empty {
@@ -666,6 +508,84 @@ const handleCancelFeedback = async (messageId: number) => {
   font-size: 14px;
 }
 
+.pending-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.pending-sys-icon {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #6366f1, #7c3aed);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+  margin-top: 2px;
+  animation: pending-pulse 1.6s ease-in-out infinite;
+}
+
+.pending-sys-ic {
+  font-size: 22px;
+}
+
+.pending-bubble {
+  max-width: min(420px, 88%);
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+  font-size: 14px;
+  color: #475569;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pending-label {
+  font-weight: 500;
+}
+
+.pending-dots span {
+  animation: dot-fade 1.2s ease-in-out infinite;
+}
+
+.pending-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.pending-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes pending-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes dot-fade {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 .input-bar {
   display: flex;
   gap: 12px;
@@ -673,18 +593,14 @@ const handleCancelFeedback = async (messageId: number) => {
   background: #fff;
   border-top: 1px solid #e2e8f0;
   align-items: center;
-}
-
-/* 输入框占满剩余宽度, 上限 820px, 不再使用 vw 固定宽度 */
-.input-textarea {
-  flex: 1;
-  min-width: 0;
-  width: min(820px, 100%);
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-content: center;
+  justify-content: flex-start;
 }
 
 .send {
-  flex-shrink: 0;
-  height: 40px;
-  min-width: 76px;
+  height: 4vh;
+  width: 4vw;
 }
 </style>
